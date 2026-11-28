@@ -56,19 +56,120 @@ export function isSafeRelativePath(path: string): boolean {
   return !path.split("/").some((seg) => seg === "" || seg === "." || seg === "..");
 }
 
-/** Extract `name` and `description` from a SKILL.md YAML frontmatter block (minimal parse). */
+function leadingIndent(line: string): number {
+  let n = 0;
+  while (n < line.length && (line[n] === " " || line[n] === "\t")) n++;
+  return n;
+}
+
+function stripInlineComment(s: string): string {
+  if (s.startsWith('"') || s.startsWith("'")) return s;
+  if (s.startsWith("#")) return "";
+  const hash = s.indexOf(" #");
+  return hash >= 0 ? s.slice(0, hash).trim() : s;
+}
+
+function unquoteScalar(s: string): string {
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    return s.slice(1, -1);
+  }
+  return s;
+}
+
+/**
+ * Extract top-level scalar fields from a SKILL.md YAML frontmatter block in linear time (§22).
+ * Tolerates a leading UTF-8 BOM, supports YAML block scalars (`|` and `>`), strips unquoted
+ * `#` comments and matching outer quotes, and skips nested indented mappings/lists so keys like
+ * `metadata.name` never overwrite top-level fields.
+ */
 export function parseFrontmatter(md: string): Record<string, string> {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(md);
-  if (!m) return {};
+  const text = md.charCodeAt(0) === 0xfeff ? md.slice(1) : md;
+  if (!text.startsWith("---\n") && !text.startsWith("---\r\n")) return {};
+  const lines = text.split(/\r?\n/);
+  let close = -1;
+  for (let k = 1; k < lines.length; k++) {
+    if (lines[k] === "---") {
+      close = k;
+      break;
+    }
+  }
+  if (close < 0) return {};
+
   const out: Record<string, string> = {};
-  for (const line of m[1]!.split(/\r?\n/)) {
-    // Manual split on the first ':' (rather than a regex with adjacent \s* quantifiers around
-    // it) avoids a polynomial-time backtrack blowup on attacker-controlled SKILL.md content.
+  let i = 1;
+  while (i < close) {
+    const line = lines[i]!;
+    if (line.trim() === "" || line.trimStart().startsWith("#")) {
+      i++;
+      continue;
+    }
+    // Nested mappings/lists stay scoped beneath their parent key and never overwrite top-level keys.
+    if (line[0] === " " || line[0] === "\t") {
+      i++;
+      continue;
+    }
     const idx = line.indexOf(":");
-    if (idx < 0) continue;
+    if (idx <= 0) {
+      i++;
+      continue;
+    }
     const key = line.slice(0, idx).trim();
-    if (!/^[A-Za-z0-9_-]+$/.test(key)) continue;
-    out[key] = line.slice(idx + 1).trim().replace(/^["']|["']$/g, "");
+    if (!/^[A-Za-z0-9_-]+$/.test(key)) {
+      i++;
+      continue;
+    }
+    const val = stripInlineComment(line.slice(idx + 1).trim());
+    i++;
+
+    if (/^[|>][+-]?$/.test(val)) {
+      const folded = val[0] === ">";
+      const parts: string[] = [];
+      let blockIndent = -1;
+      while (i < close) {
+        const bl = lines[i]!;
+        if (bl.trim() === "") {
+          parts.push("");
+          i++;
+          continue;
+        }
+        const ind = leadingIndent(bl);
+        if (ind === 0) break;
+        if (blockIndent < 0) blockIndent = ind;
+        parts.push(bl.slice(Math.min(ind, blockIndent)));
+        i++;
+      }
+      while (parts.length > 0 && parts[parts.length - 1] === "") parts.pop();
+      if (!folded) {
+        out[key] = parts.join("\n");
+      } else {
+        // Build folded output via an array so large block scalars stay strictly O(n) (§22).
+        const foldedParts: string[] = [];
+        let hasContent = false;
+        let endsWithNewline = false;
+        for (const p of parts) {
+          if (p === "") {
+            if (hasContent) {
+              foldedParts.push("\n");
+              endsWithNewline = true;
+            }
+          } else if (!hasContent || endsWithNewline) {
+            foldedParts.push(p);
+            hasContent = true;
+            endsWithNewline = false;
+          } else {
+            foldedParts.push(" ", p);
+            endsWithNewline = false;
+          }
+        }
+        out[key] = foldedParts.join("");
+      }
+      continue;
+    }
+
+    out[key] = unquoteScalar(val);
   }
   return out;
 }

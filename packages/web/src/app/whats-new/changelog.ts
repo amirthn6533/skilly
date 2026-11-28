@@ -15,6 +15,12 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "2.68.1",
+    date: "2026-11-28",
+    summary:
+      "SKILL.md ingest and repo import now properly parse multi-line YAML block descriptions (| and >), tolerate a leading UTF-8 BOM, and ignore nested indented keys such as metadata.name so they no longer overwrite top-level fields or fail slug validation.",
+  },
+  {
     version: "2.68.0",
     date: "2026-11-20",
     summary:
